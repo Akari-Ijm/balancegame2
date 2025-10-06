@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>どうぶつマグネットタワーバトル</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.18.0/matter.min.js"></script>
+
+    <style>
+        body {
+            font-family: sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #2c3e50; /* ダークブルーの背景 */
+            margin: 0;
+            padding: 20px;
+            color: #ecf0f1;
+        }
+
+        h1 {
+            color: #f1c40f; /* 警告色 */
+            margin-bottom: 5px;
+        }
+
+        #game-container {
+            width: 380px;
+            height: 550px;
+            background-color: #fff;
+            border: 8px solid #3498db; /* 青の枠 */
+            box-shadow: 0 10px 20px rgba(0, 0, 0, 0.5);
+            margin-bottom: 20px;
+            position: relative;
+            overflow: hidden;
+            cursor: crosshair; /* マウス投下を促すカーソル */
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #score-panel {
+            display: flex;
+            justify-content: space-between;
+            width: 380px;
+            margin-bottom: 15px;
+            font-weight: bold;
+            font-size: 1.2em;
+        }
+
+        #score, #target {
+            padding: 5px 10px;
+            border-radius: 5px;
+        }
+
+        #score { color: #2ecc71; } /* 緑 */
+        #target { color: #e74c3c; } /* 赤 */
+
+        #message {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.8);
+            color: white;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            font-size: 2em;
+            text-align: center;
+            z-index: 10;
+            pointer-events: none; /* 下の要素をクリック可能にする */
+            opacity: 0;
+            transition: opacity 0.5s;
+        }
+
+        #message.visible {
+            opacity: 1;
+            pointer-events: auto;
+        }
+        
+        .restart-button {
+            margin-top: 20px;
+            padding: 10px 20px;
+            font-size: 1em;
+            cursor: pointer;
+            background-color: #f39c12;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            transition: background-color 0.3s;
+        }
+
+        .restart-button:hover {
+            background-color: #d35400;
+        }
+    </style>
+</head>
+<body>
+    <h1>どうぶつマグネットタワーバトル</h1>
+    <div id="score-panel">
+        <div id="score">積み上げ数: 0</div>
+        <div id="target">目標: 15個</div>
+    </div>
+    <div id="game-container">
+        <div id="message">
+            <p id="message-text">GAME OVER</p>
+            <button class="restart-button" onclick="window.location.reload()">もう一度！</button>
+        </div>
+    </div>
+
+    <script>
+        // Matter.js のエイリアス設定
+        const { Engine, Render, World, Bodies, Mouse, MouseConstraint, Constraint, Events } = Matter;
+
+        // --- ゲーム設定 ---
+        const CONTAINER_WIDTH = 380;
+        const CONTAINER_HEIGHT = 550;
+        const TARGET_COUNT = 15; // クリア目標の積み上げ数
+        const MAGNETIC_DISTANCE = 65; // 磁石がくっつく距離
+        const GAME_OVER_HEIGHT = 50; // これより上に上がるとゲームオーバー
+        let isGameOver = false;
+
+        // --- マスコットの形状定義 ---
+        const MASCOT_SHAPES = [
+            // { type: 'rectangle', size: { w: 50, h: 40 }, color: '#3498db' }, //  ライオン (長方形)
+            { type: 'rectangle', size: { w: 50, h: 50 }, color: '#e74c3c' }, //  ゾウ (四角)
+            { type: 'circle', radius: 25, color: '#f1c40f' },          //  サル (円形)
+            { type: 'polygon', sides: 3, radius: 30, color: '#2ecc71' }, //  キリン (三角形)
+            { type: 'rectangle', size: { w: 60, h: 30 }, color: '#9b59b6' }, //  ワニ (扁平)
+        ];
+
+        // --- エンジンの作成 ---
+        const engine = Engine.create();
+        const world = engine.world;
+        engine.world.gravity.y = 1;
+
+        // レンダラーの作成
+        const render = Render.create({
+            element: document.getElementById('game-container'),
+            engine: engine,
+            options: {
+                width: CONTAINER_WIDTH,
+                height: CONTAINER_HEIGHT,
+                wireframes: false,
+                background: '#f8f8f8'
+            }
+        });
+
+        Render.run(render);
+        Engine.run(engine);
+
+        // --- 初期オブジェクトの作成 ---
+        const ground = Bodies.rectangle(
+            CONTAINER_WIDTH / 2, 
+            CONTAINER_HEIGHT, 
+            CONTAINER_WIDTH, 
+            100, // 地面を少し厚くして、安定させる
+            { 
+                isStatic: true,
+                render: { fillStyle: '#7f8c8d' },
+                label: 'ground'
+            }
+        );
+
+        const wallOptions = { isStatic: true, render: { fillStyle: '#c0c0c0' } };
+        const leftWall = Bodies.rectangle(0, CONTAINER_HEIGHT / 2, 10, CONTAINER_HEIGHT, wallOptions);
+        const rightWall = Bodies.rectangle(CONTAINER_WIDTH, CONTAINER_HEIGHT / 2, 10, CONTAINER_HEIGHT, wallOptions);
+
+        World.add(world, [ground, leftWall, rightWall]);
+
+        // --- ゲーム状態変数 ---
+        let mascotCount = 0;
+        const MASCOTS = [];
+        const CONSTRAINTS = [];
+        let previewBody = null; // プレビュー用のマスコット
+        let lastDroppedMascot = null; // 最後のマスコットを追跡
+
+        // --- 関数定義 ---
+
+        /**
+         * ランダムなマスコットの形状に基づいて物理オブジェクトを作成します。
+         */
+        function createMascotBody(x, y, isPreview = false) {
+            const shape = MASCOT_SHAPES[Math.floor(Math.random() * MASCOT_SHAPES.length)];
+            let body;
+            const commonOptions = {
+                mass: isPreview ? 0 : 1, // プレビューは質量ゼロ
+                isSensor: isPreview, // プレビューは衝突しない
+                isStatic: isPreview, // プレビューは動かない
+                restitution: 0.1, // 反発係数
+                friction: 0.8,    // 摩擦
+                render: {
+                    fillStyle: isPreview ? `${shape.color}80` : shape.color, // プレビューは半透明
+                    strokeStyle: '#333',
+                    lineWidth: 2
+                },
+                label: isPreview ? 'preview' : 'mascot'
+            };
+
+            if (shape.type === 'rectangle') {
+                body = Bodies.rectangle(x, y, shape.size.w, shape.size.h, commonOptions);
+            } else if (shape.type === 'circle') {
+                body = Bodies.circle(x, y, shape.radius, commonOptions);
+            } else if (shape.type === 'polygon') {
+                body = Bodies.polygon(x, y, shape.sides, shape.radius, commonOptions);
+            }
+            
+            return body;
+        }
+
+        /**
+         * 新しいマスコットを投下します。
+         */
+        function dropMascot(x) {
+            if (isGameOver) return;
+            
+            // プレビューの形状とプロパティをコピーして、本物のマスコットを作成
+            const newMascot = createMascotBody(x, 50, false); 
+            
+            World.add(world, newMascot);
+            MASCOTS.push(newMascot);
+            mascotCount++;
+            
+            document.getElementById('score').textContent = `積み上げ数: ${mascotCount - 1}`; 
+            
+            // 最後のマスコットを更新
+            lastDroppedMascot = newMascot;
+
+            // プレビューを次のマスコットに切り替え
+            World.remove(world, previewBody);
+            createNextPreview();
+
+            // ゲームクリア判定
+            if (mascotCount - 1 >= TARGET# balancegame2
